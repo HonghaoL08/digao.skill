@@ -55,7 +55,8 @@ playwright install chromium
 | `extract_report.py`   | docx → 小节/段落/逐句(含粗体) 结构 JSON |
 | `render_paragraphs.py`| 报告段落 → 仿报告样式 PNG（左侧） |
 | `split_sentences.py`  | 切句 + 逐句覆盖清单（确保不漏句） |
-| `capture_source.py`   | 打开来源 URL → 逐字定位支撑句 → 自动红框 → CDP 区域截图 |
+| `fetch_verbatim.py`   | 取页面**逐字正文**（Jina Reader，免 key）→ 校验红框短语真实存在 |
+| `capture_source.py`   | 打开来源 URL → 逐字定位支撑句 → 自动红框 → **贴着句子的紧凑列裁剪**截图 |
 | `build_workpaper.py`  | manifest → 组装 xlsx + PNG 预览（逐行对齐） |
 
 详细命令与 manifest schema 见 [`SKILL.md`](./SKILL.md)。
@@ -66,8 +67,11 @@ playwright install chromium
   macOS Excel/Numbers 截断，所有图挤左上角重叠。
 - 截图不要用 full_page——高 dpi 下整页会变成上亿像素（PIL 解压炸弹），广告页还会卡
   "waiting for fonts"。改用 CDP `Page.captureScreenshot` + clip 只截高亮区域。
+- **裁剪要紧贴句子**：横向裁到高亮所在的正文列、纵向只取高亮行+上下少量上下文。底稿里源图按固定宽展示，
+  屏幕字号 ≈ 网页字号 × 展示宽 ÷ 裁剪宽——整页宽裁会把字缩到看不清。多个相距远的短语**拆成多张**。
 - 红框靠"逐字匹配"实现：`--highlight` 要用来源页里**真实存在的原文**（注意全角/半角、花引号；
-  `WebFetch` 返回的"原文"常被改写）。
+  `WebFetch`/搜索返回的"原文"常被改写）。先用 `fetch_verbatim.py`（Jina Reader）取逐字正文再挑短语。
+- **隐藏 tab / 滚动渐显动画**的文字在 DOM 里匹配得到、却截出空白——逐张抽检，必要时换干净的源页。
 
 ## License
 

@@ -35,10 +35,13 @@ metadata:
 
 ## 环境依赖（本机已具备）
 `python3` + `openpyxl` + `Pillow` + `playwright`(python) + 已装 chromium。无需 LibreOffice。
-联网遵循用户的 **web-access** 规则：搜索用 `WebSearch`；截图用本 skill 的
-`capture_source.py`（自带 headless chromium）；登录态/反爬站点（微信公众号、小红书、
-登录后 PDF）→ 让 Chrome 开 `--remote-debugging-port=9222`（或经 web-access 开启），
-再给 `capture_source.py` 传 `--cdp http://localhost:9222` 复用用户已登录浏览器。
+`fetch_verbatim.py` 只用 stdlib（urllib），**无额外依赖、无需 MCP**。
+联网遵循用户的 **web-access** 规则：① 搜索用 `WebSearch`（找候选 URL）；② **取页面逐字正文**用本
+skill 的 `fetch_verbatim.py`（Jina Reader `r.jina.ai`，免 key 20 RPM / 设 `JINA_API_KEY` 500 RPM）——
+**不要用 `WebFetch` 挑红框短语，它会改写原文**；③ 截图用 `capture_source.py`（自带 headless chromium）；
+登录态/反爬站点（微信公众号、小红书、登录后 PDF、Jina 取回 403 的页）→ 让 Chrome 开
+`--remote-debugging-port=9222`（或经 web-access 开启），再给 `capture_source.py` 传
+`--cdp http://localhost:9222` 复用用户已登录浏览器读实时 DOM。
 
 **脚本路径（关键，全局可用）**：本 skill 可在任何项目/目录触发。运行下面命令前先固定路径——
 ```bash
@@ -89,8 +92,17 @@ python3 scripts/split_sentences.py section.json --out coverage.json
    agent**，每个包 1 个事实点，要求其**实际抓取页面核实"逐字短语真实存在"**再回传 URL+短语。
 2. **给用户列候选来源**（标题+链接+说明支撑哪一句），让用户挑/否决/补链接（半自动核心，不替用户拍板）。
 3. 确定**红框高亮的原文句子**：必须是来源网页里**逐字存在**的短句（含数字，如「5,427 data centers」
-   「65GW」「doubles roughly every five months」）。注意全角/半角、"基荷"≠"基础负荷"、花引号；
-   `WebFetch` 返回的"原文"常被改写，截图前最好先核页面真实文字。
+   「65GW」「doubles roughly every five months」）。注意全角/半角、"基荷"≠"基础负荷"、花引号。
+   **不要信 `WebFetch` 返回的"原文"——它会改写**，挑出来的短语在页面上往往不逐字存在、红框就框不上。
+   改用 `fetch_verbatim.py` 先取页面**逐字正文**（Jina Reader `r.jina.ai`，免 key、stdlib，无需 MCP），
+   从中挑短语，再用 `--find` 校验该短语**确实会被命中**（校验逻辑和 capture_source 的 HIGHLIGHT_JS 完全一致）：
+```bash
+python3 scripts/fetch_verbatim.py --url URL --out page.md          # 取逐字正文，从中挑短语
+python3 scripts/fetch_verbatim.py --url URL --find "5,427个" --find "占全球总量的45%"
+   # ok:true=会命中可直接截图；unmatched=换更短的逐字片段；
+   # fold_only=短语存在但全/半角不一致（如 ５,４２７ vs 5,427），改成页面里的写法
+   # 高频批量可设环境变量 JINA_API_KEY（免费，500 RPM）；403/反爬页改走下面 --cdp 读实时 DOM
+```
 4. 截图（CDP 抓取，自带红框）：
 ```bash
 python3 scripts/capture_source.py --url URL --out src_imgs/431_p1s2_xxx.png \
@@ -98,10 +110,28 @@ python3 scripts/capture_source.py --url URL --out src_imgs/431_p1s2_xxx.png \
    --highlight "逐字支撑句1" --highlight "逐字支撑句2"
    # 登录态站点加： --cdp http://localhost:9222（复用已登录 Chrome）
    # 找不到精确句时加 --full 出整页图，红框留给用户手标
+   # 可调： --crop-w 760（强制横裁宽度） --context 130（上下文行） --max-h 1500（高度上限）
 ```
-只截 highlight 所在**区域**（CDP `Page.captureScreenshot` clip，dpr=3）：图小而清晰，且能扛
-广告/无限滚动页（不会卡在 full_page "waiting for fonts"）。返回 JSON 报 `matched`/`unmatched`，
-没命中就换更短的逐字片段重试。
+**裁剪是“贴着高亮句”的**（不是整页）：横向裁到高亮所在**段落/正文列**（≈600–800px），纵向只取
+高亮行 + 上下各一两行上下文。原因：底稿把每张源图按**固定宽度**展示（build_workpaper `SW`），
+屏幕上文字高度 ≈ `网页字号 × SW ÷ 裁剪宽度`——整页宽裁会把 17px 的字缩成 ~8px 看不清。
+**一张源图只配一句话**：`--highlight` 尽量给**一句**（或同一段里**相邻**的两三个短语）；
+**别把相隔很远的多个短语塞进一次截图**，否则裁剪会拉得很高、字很小。脚本会把落在裁剪框外的
+高亮放进返回 JSON 的 `off_crop`——**看到 `off_crop` 非空就拆成多次截图**（每句一张，左→右并排）。
+返回 JSON 报 `matched`/`unmatched`/`off_crop`，没命中就换更短的逐字片段重试。
+
+> **隐藏 tab / 滚动渐显动画会截出空白**：有的官网页面把文字放进未激活的 tab/手风琴
+> （`display:none`、定位屏外），或用**滚动渐显动画**（初始 `opacity:0`/与背景同色，滚到才显形）。
+> 这些文本节点在 DOM 里**能逐字匹配到、红框也会画上**，但渲染区是空白 → 截出来是「白底+空黄框」。
+> （典型：均胜官网 `about.html` 时间轴、`driving.html` 的 tab。）**改用该页默认就可见的逐字句，
+> 或换一个把同一事实写在正文里的来源**（如官网 `news/info/*` 新闻页、年报摘要、财经媒体正文）。
+> **截完务必逐张抽看**确认不是空白——`ink%` 粗筛会漏掉这种「空框」图（黄框本身有像素），
+> 最稳的是把所有源图拼成缩略图 montage 一眼扫一遍。
+>
+> **红框落点偏移/空框**：个别站点（如东方财富「财富号」`caifuhao.eastmoney.com`）DOM 结构异常，
+> 红框会画到右边距的空白处或整体偏移几个字；逗号串里的裸数字（“497.93亿元、…”跨行）也易框错。
+> 解决：① `--highlight` 用**带前后词的整句片段**（如「全年实现营业收入558.6亿元」而非「558.6亿元」）；
+> ② 换一个红框正常的来源（公司官网/上证报·中国证券网/证券时报/第一财经/盖世 实测都正常）。
 
 ### Step 5 — 组装底稿 + 预览
 把每段拼进 manifest（schema 见下），然后：
@@ -157,22 +187,41 @@ python3 scripts/build_workpaper.py build_manifest.json --out 底稿_4.3.xlsx \
 - **微信公众号 / 小红书**：这两类来源**不需要**，直接跳过，不必为它们费力截图。
 - **PDF 来源**：chromium 能打开但 PDF 阅读器里无法逐字定位红框 → 用 `--full` 出整页图，
   红框留给用户手标即可，不必强求自动框选。
-- **来源优先级**：除了**国内券商友商研报（同业研报，如东吴/中信等）不能引**，其余来源
+- **来源优先级**：① 除了**国内券商友商研报（同业研报，如东吴/中信等）不能引**，其余来源
   （官方/外媒/IEA/大行/公司财报/行业媒体/199IT/前瞻网/OFweek 等）都可以。
+  ② **优先中文源**：若中文数据源能**充分且很好地覆盖该论点（每一句话）**，就优先用中文源；
+  仅当中文覆盖不足/质量不够（如北美电力等议题一手数据多为英文）时，再用外文源。
 
 ## 注意事项
 - **来源必须真实且确实支撑该句**——这是合规底稿，宁缺毋滥；找不到就留 `sources:[]`（底稿留白=待补），
   绝不编造链接。不确定就列候选给用户判断。
 - 红框靠"逐字匹配"实现：`--highlight` 必须用来源页里**真实存在的原文**（注意全角/半角、"基荷"≠"基础负荷"、
-  花引号等），不是报告里的转述。`WebFetch` 返回的"原文"可能是改写过的，截图前最好先核一遍页面真实文字。
+  花引号等），不是报告里的转述。**关键修复**：早期用 `WebFetch` 读页面挑短语——它会**改写原文**，
+  导致挑出的短语在页面上不逐字存在、红框框不上。现在统一先用 `fetch_verbatim.py`（`r.jina.ai`，免 key）
+  取**逐字正文**再挑短语，并用 `--find` 校验（其归一逻辑与 HIGHLIGHT_JS 一致，还会用 `fold_only` 提示全/半角不符）。
 - **图片锚定（关键，勿回退）**：组装时图片必须用 `twoCellAnchor` 锚到**真实单元格**（见
   build_workpaper.py `cell_marker`）。早期版本用 `oneCellAnchor` 锚 A1+大像素偏移，macOS
   Excel/Numbers 会把偏移**截断**导致所有图挤在左上角重叠——已修复，不要改回去。
-- **截图勿用 full_page**：高 dpr 下整页截图会变成上亿像素（PIL 解压炸弹）且广告页会卡
-  "waiting for fonts"。capture_source.py 已改用 **CDP `Page.captureScreenshot` + clip**
-  只截高亮区域（dpr=3，小而清晰、不卡）——不要改回 full_page。
+- **截图勿用 full_page，且要“贴着高亮句”裁**：高 dpr 下整页截图会变成上亿像素（PIL 解压炸弹）
+  且广告页会卡 "waiting for fonts"。capture_source.py 用 **CDP `Page.captureScreenshot` + clip**，
+  **横向裁到高亮所在正文列、纵向只取高亮行+少量上下文**（dpr=3）——这样底稿里源图的字才够大。
+  不要改回 full_page，也不要把裁剪放宽到整页宽（会让字缩小到看不清）。多个相距远的短语**拆成多张**。
 - 大文件：原始底稿可能上百 MB（满是截图），新建独立 `.xlsx`，不要直接改用户的原文件。
 - 渲染/截图字体用 PingFang SC（macOS 自带）；换机器需确认中文字体。
+
+## 源发现（WebSearch + Firecrawl MCP 已接入）
+逐字正文用 `fetch_verbatim.py`（Jina Reader，免 key、已默认接入）。**源发现**有两条互补通道：
+- **`WebSearch`**（内置，默认）：通用闭环，无需任何配置。
+- **Firecrawl 远程 MCP**（已接入，2026-06-25 配好并实测 ✓）：中文发现更强。提供 `firecrawl_search`
+  （发现，Bing/Google 风格，实测能直出新浪/东财/上证报等中文源）+ `firecrawl_scrape`（逐字 markdown/rawHtml）。
+  - 配置：`claude mcp add --transport http firecrawl https://mcp.firecrawl.dev/v2/mcp --header "x-firecrawl-api-key: fc-..."`
+    （key 写进 header；远程服务，无需 docker；免费档 ~1000 credits/月）。已加在本机 local config，**重启会话后** `firecrawl_search`/`firecrawl_scrape` 才出现在工具列表。
+  - **源纪律照旧（重要）**：Firecrawl 搜索会混入研报库结果（实测 `pdf.dfcfw.com`/东财研报、`fxbaogao` 等）。
+    这些**只能当线索**，必须主动剔除；真正取源与红框仍走官网/巨潮公告/上证报·中国证券网/证券时报/第一财经/新浪/光纤在线/盖世/银柿等权威源，并经 `fetch_verbatim.py` 逐字校验。
+- **SearXNG MCP**（备选，真免 key 但需自建 docker）：`docker run -d -p 8080:8080 searxng/searxng`（settings.yml 开 `json`），
+  `.mcp.json` 加 `{"mcpServers":{"searxng":{"command":"npx","args":["-y","mcp-searxng"],"env":{"SEARXNG_URL":"http://localhost:8080"}}}}`；
+  `searxng_web_search(query, language="zh", engines="baidu,bing,sogou")` 聚合百度/搜狗/必应。Firecrawl 已接入时一般用不到。
+- **避免**：Perplexity（返回改写后的 LLM 答案，正是要躲的 bug）、Brave（2026-02 取消免费档、仅 snippet）。
 
 ## 待办（低优先，暂缓）
 - 单段来源过多（5+）时右侧超宽，可加自动换行；manifest 改相对路径提升可移植性；

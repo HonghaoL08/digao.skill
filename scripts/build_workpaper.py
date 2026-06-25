@@ -39,8 +39,8 @@ COL_PX = 64       # normal column width (~8.43 chars)
 MARGIN_X = 16
 MARGIN_Y = 14
 LW = 640          # left (report) display width
-GAP = 48
-SW = 540          # source display width
+GAP = 96          # gap between left block and right block (holds the divider)
+SW = 620          # source display width (wider = bigger, more readable source text)
 SGAP = 30
 TITLE_H = 44      # title band height above each source
 ROW_GAP = 60      # vertical gap between paragraph rows
@@ -119,6 +119,14 @@ def cell_rc(x_px, y_px):
     return int(y_px // ROW_PX) + 1, int(x_px // COL_PX) + 1
 
 
+def _add_side(cell, left=None, bottom=None):
+    """Add a border side without clobbering the others already set."""
+    b = cell.border
+    cell.border = Border(left=left if left is not None else b.left,
+                         right=b.right, top=b.top,
+                         bottom=bottom if bottom is not None else b.bottom)
+
+
 def write_xlsx_sheet(ws, sheet):
     pl, w_px, h_px = layout_sheet(sheet)
     total_cols = int(w_px // COL_PX) + 4
@@ -166,8 +174,12 @@ def write_xlsx_sheet(ws, sheet):
         elif p["kind"] == "sep":
             r = int(p["y"] // ROW_PX) + 1
             for c in range(1, total_cols + 1):
-                ws.cell(row=r, column=c).border = Border(bottom=SEP_SIDE)
+                _add_side(ws.cell(row=r, column=c), bottom=SEP_SIDE)
     total_rows = int(h_px // ROW_PX) + 4
+    # vertical red divider between the report column and the source column
+    sep_col = int((MARGIN_X + LW + GAP // 2) // COL_PX) + 1
+    for r in range(1, total_rows + 1):
+        _add_side(ws.cell(row=r, column=sep_col), left=SEP_SIDE)
     for c in range(1, total_cols + 1):
         ws.column_dimensions[get_column_letter(c)].width = px_to_col_width(COL_PX)
     for r in range(1, total_rows + 1):
@@ -224,6 +236,9 @@ def render_preview(sheet, out_png):
                 else:
                     line += ch
             draw.text((p["x"], yy), line, fill=color, font=f)
+    # vertical red divider between report column and source column
+    sep_x = MARGIN_X + LW + GAP // 2
+    draw.line([(sep_x, MARGIN_Y), (sep_x, h_px)], fill="#C00000", width=2)
     canvas.save(out_png)
     return out_png
 
