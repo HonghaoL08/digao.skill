@@ -77,6 +77,20 @@ def looks_blocked(http, body):
             or "captcha" in low) and len(body) < 2000
 
 
+def blocked_reason(http, body):
+    """Tell a NETWORK/egress failure (no HTTP response at all, e.g. a sandbox
+    proxy answering 403 to CONNECT) apart from a real anti-bot page.
+    Returns (error, detail-or-None)."""
+    if http == 0 and body.startswith("__ERROR__"):
+        detail = body[len("__ERROR__ "):][:300]
+        if "Tunnel connection failed" in detail:
+            return ("network blocked: the sandbox egress proxy refused the "
+                    "connection (network policy, not anti-bot). Do not retry; "
+                    "ask the user to allow network access."), detail
+        return "network error: " + detail, detail
+    return "blocked/anti-bot; use capture_source.py --cdp to read live DOM", None
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--url", required=True)
@@ -93,7 +107,9 @@ def main():
         info = {"url": a.url, "http": http, "bytes": len(body.encode("utf-8")),
                 "matched": [], "unmatched": [], "fold_only": [], "ok": False}
         if looks_blocked(http, body):
-            info["error"] = "blocked/anti-bot; use capture_source.py --cdp to read live DOM"
+            info["error"], detail = blocked_reason(http, body)
+            if detail:
+                info["detail"] = detail
             print(json.dumps(info, ensure_ascii=False))
             sys.exit(2)
         hay_ws = norm_ws(body)
@@ -110,9 +126,11 @@ def main():
         sys.exit(0 if info["ok"] else 1)
 
     if looks_blocked(http, body):
-        print(json.dumps({"url": a.url, "http": http,
-                          "error": "blocked/anti-bot; use capture_source.py --cdp",
-                          "ok": False}, ensure_ascii=False), file=sys.stderr)
+        err, detail = blocked_reason(http, body)
+        res = {"url": a.url, "http": http, "error": err, "ok": False}
+        if detail:
+            res["detail"] = detail
+        print(json.dumps(res, ensure_ascii=False), file=sys.stderr)
         sys.exit(2)
     if a.out:
         with open(a.out, "w", encoding="utf-8") as fh:

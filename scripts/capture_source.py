@@ -21,9 +21,8 @@ captures (one tight image per sentence) instead of one tall blurry image.
 
 Headless by default. For login-gated / anti-bot pages (微信公众号, 小红书…),
 reuse your real logged-in Chrome:
-    1) start Chrome with  --remote-debugging-port=9222   (or enable it via the
-       web-access skill), then
-    2) pass  --cdp http://localhost:9222
+    pass --cdp only for an existing, authorized CDP session. Do not restart the
+    user browser or enable a remote debugging port for this task.
 
 Usage:
   python capture_source.py --url URL --out shot.png \
@@ -31,12 +30,19 @@ Usage:
       [--title "标题"] [--cdp http://localhost:9222] [--full] \
       [--crop-w 760] [--context 130] [--max-h 1500]
 
-Prints JSON: {"url","out","matched":[...],"unmatched":[...],"off_crop":[...],"ok":bool}
+Prints JSON: {"url","out","raw_out","rects":[...],"clip":{...},
+              "pixel_scale":{...},"matched":[...],"unmatched":[...],
+              "off_crop":[...],"capture_ok":bool,"ok":bool}
+"ok" means all requested phrases matched and fit the crop; it is not substantive
+source verification. With --full and no matching phrases, capture_ok is true but
+ok is false. Always visually inspect the marked screenshot against raw_out.
 """
 import argparse, base64, json, os, sys
+from PIL import Image, ImageDraw
 from playwright.sync_api import sync_playwright
 
-# Returns, per target: the red-box bbox (page coords) AND the bounds of the
+# Returns geometry only; never append overlay elements to the source DOM.
+# Returns, per target: each line rect, the union bbox (page coords), and bounds of the
 # nearest BLOCK-level ancestor (the text column / paragraph) so we can crop
 # horizontally to the readable column instead of the whole viewport.
 HIGHLIGHT_JS = r"""
@@ -89,24 +95,29 @@ HIGHLIGHT_JS = r"""
     const range = document.createRange();
     try { range.setStart(sn, so); range.setEnd(en, eo + 1); }
     catch(e){ out.push({t, box:null}); continue; }
-    const rects = [...range.getClientRects()];
+    const rects = [...range.getClientRects()].filter(r => r.width > 0 && r.height > 0);
     if (!rects.length) { out.push({t, box:null}); continue; }
     let L=1e9,T=1e9,R=-1e9,B=-1e9;
     for (const r of rects) {
-      const d = document.createElement('div');
-      d.style.cssText = 'position:absolute;left:'+(r.left+scrollX)+'px;top:'+
-        (r.top+scrollY)+'px;width:'+r.width+'px;height:'+r.height+
-        'px;border:2.5px solid #e60000;background:rgba(255,229,0,.30);'+
-        'z-index:2147483647;pointer-events:none;border-radius:2px;'+
-        'box-sizing:border-box;';
-      d.className = '__wp_hl';
-      document.body.appendChild(d);
       L=Math.min(L,r.left+scrollX); T=Math.min(T,r.top+scrollY);
       R=Math.max(R,r.right+scrollX); B=Math.max(B,r.bottom+scrollY);
     }
     const br = blockRect(sn);
     const block = br ? {left: br.left+scrollX, right: br.right+scrollX} : null;
-    out.push({t, box:{left:L,top:T,right:R,bottom:B, block}});
+    const fragments = rects.map(r => ({left:r.left+scrollX, top:r.top+scrollY,
+                                       right:r.right+scrollX, bottom:r.bottom+scrollY}))
+                           .sort((a,b) => a.top-b.top || a.left-b.left);
+    const lineRects = [];
+    for (const fragment of fragments) {
+      const line = lineRects.find(r => Math.abs(r.top-fragment.top) <= 2 &&
+        Math.abs(r.bottom-fragment.bottom) <= 2 &&
+        fragment.left <= r.right+2 && fragment.right >= r.left-2);
+      if (line) {
+        line.left = Math.min(line.left,fragment.left);
+        line.right = Math.max(line.right,fragment.right);
+      } else lineRects.push({...fragment});
+    }
+    out.push({t, rects:lineRects, box:{left:L,top:T,right:R,bottom:B, block}});
   }
   return {out, pageW: document.documentElement.scrollWidth,
           pageH: document.documentElement.scrollHeight, dpr: devicePixelRatio};
@@ -140,7 +151,8 @@ def capture(url, highlights, out, cdp=None, full=False, width=1200,
                             "Chrome/124.0 Safari/537.36"))
             page = ctx.new_page()
         info = {"url": url, "out": os.path.abspath(out),
-                "matched": [], "unmatched": [], "off_crop": [], "ok": False}
+                "matched": [], "unmatched": [], "off_crop": [],
+                "capture_ok": False, "ok": False}
         try:
             page.goto(url, wait_until="domcontentloaded", timeout=timeout)
             try:
@@ -148,20 +160,20 @@ def capture(url, highlights, out, cdp=None, full=False, width=1200,
             except Exception:
                 pass
             page.wait_for_timeout(1200)
+            # Wait for the real font state before measuring text; do not replace
+            # document.fonts or insert overlays, either of which can shift layout.
+            info["fonts_ready"] = page.evaluate("""async () => {
+                if (!document.fonts) return true;
+                return await Promise.race([
+                    document.fonts.ready.then(() => true).catch(() => false),
+                    new Promise(resolve => setTimeout(() => resolve(false), 5000))
+                ]);
+            }""")
             res = page.evaluate(HIGHLIGHT_JS, highlights)
             boxes = [r["box"] for r in res["out"] if r["box"]]
+            info["rects"] = res["out"]
             for r in res["out"]:
                 (info["matched"] if r["box"] else info["unmatched"]).append(r["t"])
-            # neutralize Playwright's "waiting for fonts" hang on ad-heavy pages
-            try:
-                page.evaluate(
-                    "()=>{try{Object.defineProperty(document,'fonts',"
-                    "{configurable:true,value:{ready:Promise.resolve(),"
-                    "status:'loaded',check:()=>true,load:()=>Promise.resolve(),"
-                    "forEach:()=>{},values:()=>[],addEventListener:()=>{},"
-                    "removeEventListener:()=>{}}});}catch(e){}}")
-            except Exception:
-                pass
             page_w = page.evaluate("()=>document.documentElement.scrollWidth")
             page_h = page.evaluate("()=>document.documentElement.scrollHeight")
 
@@ -182,12 +194,6 @@ def capture(url, highlights, out, cdp=None, full=False, width=1200,
                 if y1 - y0 > max_h:
                     y1 = y0 + max_h
                 h = max(80, y1 - y0)
-                # report highlights that fell outside this crop
-                kepttext = set()
-                for r in res["out"]:
-                    b = r["box"]
-                    if b and (b["top"] < y0 or b["bottom"] > y1):
-                        info["off_crop"].append(r["t"])
                 # ---- horizontal: crop to the text column / paragraph block ----
                 blocks = [b["block"] for b in kept if b.get("block")]
                 if crop_w:
@@ -209,15 +215,60 @@ def capture(url, highlights, out, cdp=None, full=False, width=1200,
                     cx = sum((b["left"] + b["right"]) / 2 for b in kept) / len(kept)
                     x0 = max(0, min(cx - MAX_W / 2, page_w - MAX_W)); w = MAX_W
 
+            clip = {"x": float(x0), "y": float(y0), "width": float(w),
+                    "height": float(h), "scale": float(DPR)}
+            info["clip"] = clip
+            # Report any partly clipped target, including horizontal clipping and
+            # --full captures. A full screenshot alone never verifies support.
+            for r in res["out"]:
+                b = r["box"]
+                if b and (b["left"] < x0 or b["right"] > x0 + w or
+                          b["top"] < y0 or b["bottom"] > y0 + h):
+                    info["off_crop"].append(r["t"])
             cdp_s = page.context.new_cdp_session(page)
             shot = cdp_s.send("Page.captureScreenshot", {
-                "format": "png",
-                "captureBeyondViewport": True,
-                "clip": {"x": float(x0), "y": float(y0), "width": float(w),
-                         "height": float(h), "scale": float(DPR)}})
-            with open(out, "wb") as fh:
+                "format": "png", "captureBeyondViewport": True, "clip": clip})
+            # A beyond-viewport capture may activate lazy rendering or settle
+            # layout in its target area. Measure again after that exact capture.
+            after_capture = page.evaluate(HIGHLIGHT_JS, highlights)
+            info["geometry_changed_after_capture"] = after_capture["out"] != res["out"]
+            if info["geometry_changed_after_capture"]:
+                shot = cdp_s.send("Page.captureScreenshot", {
+                    "format": "png", "captureBeyondViewport": True, "clip": clip})
+                settled = page.evaluate(HIGHLIGHT_JS, highlights)
+                info["geometry_unstable"] = settled["out"] != after_capture["out"]
+                res = settled
+                info["rects"] = res["out"]
+                info["matched"] = [r["t"] for r in res["out"] if r["box"]]
+                info["unmatched"] = [r["t"] for r in res["out"] if not r["box"]]
+                info["off_crop"] = [r["t"] for r in res["out"] if r["box"] and
+                    (r["box"]["left"] < x0 or r["box"]["right"] > x0+w or
+                     r["box"]["top"] < y0 or r["box"]["bottom"] > y0+h)]
+            # Keep the unmarked browser pixels so every annotation is auditable.
+            raw_out = os.path.splitext(os.path.abspath(out))[0] + ".raw.png"
+            with open(raw_out, "wb") as fh:
                 fh.write(base64.b64decode(shot["data"]))
-            info["ok"] = bool(boxes) or full
+            info["raw_out"] = raw_out
+            info["capture_ok"] = True
+            with Image.open(raw_out) as raw:
+                im = raw.convert("RGB")
+            # CDP clip.scale and the context DPR may multiply. Measure the actual
+            # result instead of assuming either parameter equals pixel density.
+            sx, sy = im.width / w, im.height / h
+            info["pixel_scale"] = {"x": sx, "y": sy}
+            draw = ImageDraw.Draw(im)
+            stroke = max(2, round(2 * min(sx, sy)))
+            for r in res["out"]:
+                for rect in r.get("rects", []):
+                    left = max(0, (rect["left"] - x0) * sx)
+                    top = max(0, (rect["top"] - y0) * sy)
+                    right = min(im.width - 1, (rect["right"] - x0) * sx)
+                    bottom = min(im.height - 1, (rect["bottom"] - y0) * sy)
+                    if right > left and bottom > top:
+                        draw.rectangle((left, top, right, bottom),
+                                       outline="#e60000", width=stroke)
+            im.save(out, format="PNG")
+            info["ok"] = bool(info["matched"]) and not (info["unmatched"] or info["off_crop"] or info.get("geometry_unstable"))
         except Exception as e:
             info["error"] = str(e)
         finally:

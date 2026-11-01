@@ -189,13 +189,18 @@ def write_xlsx_sheet(ws, sheet):
 
 # ---------- preview PNG ----------
 def _font(size, bold=False):
-    cands = ["/System/Library/Fonts/PingFang.ttc",
-             "/System/Library/Fonts/STHeiti Medium.ttc",
-             "/System/Library/Fonts/Hiragino Sans GB.ttc"]
-    for c in cands:
+    # (path, ttc index). macOS first; then Linux (e.g. Cowork cloud), where
+    # Noto Sans CJK SC is face index 2 inside the NotoSansCJK .ttc collection.
+    cands = [("/System/Library/Fonts/PingFang.ttc", 0),
+             ("/System/Library/Fonts/STHeiti Medium.ttc", 0),
+             ("/System/Library/Fonts/Hiragino Sans GB.ttc", 0),
+             ("/usr/share/fonts/opentype/noto/NotoSansCJK-Regular.ttc", 2),
+             ("/usr/share/fonts/noto-cjk/NotoSansCJK-Regular.ttc", 2),
+             ("/usr/share/fonts/truetype/wqy/wqy-microhei.ttc", 0)]
+    for c, idx in cands:
         if os.path.exists(c):
             try:
-                return ImageFont.truetype(c, size)
+                return ImageFont.truetype(c, size, index=idx)
             except Exception:
                 pass
     return ImageFont.load_default()

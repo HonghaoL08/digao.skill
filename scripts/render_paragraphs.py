@@ -22,7 +22,8 @@ CSS = """
 *{margin:0;padding:0;box-sizing:border-box}
 body{background:#fff}
 .page{width:%(width)dpx;background:#fff;padding:18px 22px 22px 22px;
-      font-family:"PingFang SC","Microsoft YaHei","Heiti SC",sans-serif;}
+      font-family:"PingFang SC","Microsoft YaHei","Heiti SC",
+                  "Noto Sans CJK SC","Source Han Sans SC","WenQuanYi Micro Hei",sans-serif;}
 .head{color:#C00000;font-weight:700;font-size:21px;line-height:1.5;
       margin-bottom:12px;letter-spacing:.3px;}
 .head .num{margin-right:14px;}
@@ -31,7 +32,7 @@ p.body{font-size:17px;line-height:1.85;color:#1a1a1a;text-align:justify;
 b{font-weight:700;color:#000;}
 """
 
-HTML = """<!doctype html><html><head><meta charset="utf-8">
+HTML = """<!doctype html><html lang="zh-CN"><head><meta charset="utf-8">
 <style>%(css)s</style></head><body>
 <div class="page" id="page">%(inner)s</div></body></html>"""
 
